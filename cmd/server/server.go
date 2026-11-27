@@ -38,6 +38,8 @@ type Server struct {
 	addr           string
 	jobScheduleSvc services.JobScheduleService
 	jobQueue       *worker.Queue
+	repairCancel   context.CancelFunc
+	repairDone     chan struct{}
 }
 
 func NewServer(addr string) *Server {
@@ -148,30 +150,50 @@ func NewServer(addr string) *Server {
 		log.Warn().Err(err).Msg("Failed to seed default job schedules")
 	}
 	jobScheduleSvc.Start()
+	repairBaseCtx, repairCancel := context.WithCancel(context.Background())
+	repairDone := make(chan struct{})
 	go func() {
-		repairCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer close(repairDone)
+		repairCtx, cancel := context.WithTimeout(repairBaseCtx, 5*time.Minute)
 		defer cancel()
 		if n, err := ragSvc.RepairDocumentCohorts(repairCtx); err != nil {
-			log.Warn().Err(err).Msg("Document cohort repair failed")
+			if repairCtx.Err() == nil {
+				log.Warn().Err(err).Msg("Document cohort repair failed")
+			}
 		} else if n > 0 {
 			log.Info().Int("documents", n).Msg("Narrowed notices to the cohorts declared in their body")
 		}
+		if repairCtx.Err() != nil {
+			return
+		}
 
 		if res, err := ragSvc.RepairInvalidSupersessions(repairCtx); err != nil {
-			log.Warn().Err(err).Msg("Invalid supersession repair failed")
+			if repairCtx.Err() == nil {
+				log.Warn().Err(err).Msg("Invalid supersession repair failed")
+			}
 		} else if res.Reverted > 0 || res.Downgraded > 0 {
 			log.Info().Int("reverted", res.Reverted).Int("downgraded", res.Downgraded).Msg("Corrected unjustified document supersessions")
 		}
+		if repairCtx.Err() != nil {
+			return
+		}
 
 		if dup, err := ragSvc.RepairDuplicateDocuments(repairCtx); err != nil {
-			log.Warn().Err(err).Msg("Duplicate document repair failed")
+			if repairCtx.Err() == nil {
+				log.Warn().Err(err).Msg("Duplicate document repair failed")
+			}
 		} else if dup.Superseded > 0 {
 			log.Info().Int("groups", dup.Groups).Int("superseded", dup.Superseded).Msg("Superseded duplicate documents")
+		}
+		if repairCtx.Err() != nil {
+			return
 		}
 
 		res, err := ragSvc.RepairDocumentGraph(repairCtx, 500)
 		if err != nil {
-			log.Warn().Err(err).Msg("Knowledge graph repair pass failed")
+			if repairCtx.Err() == nil {
+				log.Warn().Err(err).Msg("Knowledge graph repair pass failed")
+			}
 			return
 		}
 		if res.NodesCreated > 0 || res.EdgesCreated > 0 {
@@ -295,6 +317,8 @@ func NewServer(addr string) *Server {
 		addr:           addr,
 		jobScheduleSvc: jobScheduleSvc,
 		jobQueue:       jobQueue,
+		repairCancel:   repairCancel,
+		repairDone:     repairDone,
 	}
 }
 
@@ -313,11 +337,24 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	log.Info().Msg("Closing HTTP server...")
 	serverErr := s.httpServer.Shutdown(ctx)
 
+	if s.repairCancel != nil {
+		s.repairCancel()
+		if s.repairDone != nil {
+			select {
+			case <-s.repairDone:
+			case <-ctx.Done():
+				log.Warn().Err(ctx.Err()).Msg("Startup repair wait timed out on shutdown")
+			}
+		}
+	}
+
 	if s.jobScheduleSvc != nil {
 		s.jobScheduleSvc.Stop()
 	}
 	if s.jobQueue != nil {
-		s.jobQueue.Stop()
+		if err := s.jobQueue.StopContext(ctx); err != nil {
+			log.Warn().Err(err).Msg("Job queue drain timed out")
+		}
 	}
 
 	log.Info().Msg("Flushing SQLite write-ahead log and closing database...")

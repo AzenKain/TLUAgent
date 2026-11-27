@@ -479,3 +479,83 @@ func TestRAGRepository_GetAndExistsByURL(t *testing.T) {
 	}
 }
 
+// TestRAGRepository_ListDocuments_SortBy verifies server-side sorting across priority, publish date, and database timestamps.
+func TestRAGRepository_ListDocuments_SortBy(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:?_pragma=foreign_keys(ON)")
+	if err != nil {
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
+	}
+	defer db.Close()
+
+	if err := database.ApplySchema(db); err != nil {
+		t.Fatalf("failed to apply schema: %v", err)
+	}
+
+	repo := repositories.NewRAGRepository(db, cache.NewRamCache())
+	ctx := context.Background()
+
+	docs := []struct {
+		id          string
+		priority    int
+		publishDate string
+		createdAt   string
+		updatedAt   string
+	}{
+		{id: "doc_high_prio", priority: 95, publishDate: "2024-01-10", createdAt: "2026-01-01 10:00:00", updatedAt: "2026-01-01 10:00:00"},
+		{id: "doc_newest_pub", priority: 50, publishDate: "2026-11-20", createdAt: "2026-02-01 10:00:00", updatedAt: "2026-02-01 10:00:00"},
+		{id: "doc_newest_created", priority: 40, publishDate: "2025-05-01", createdAt: "2026-11-26 12:00:00", updatedAt: "2026-03-01 10:00:00"},
+		{id: "doc_newest_updated", priority: 30, publishDate: "2023-03-01", createdAt: "2026-01-15 10:00:00", updatedAt: "2026-11-26 21:00:00"},
+	}
+
+	for _, d := range docs {
+		if _, err := repo.UpsertDocument(ctx, &models.Document{
+			ID:               d.id,
+			DocCode:          d.id,
+			Type:             "THONG_BAO",
+			Title:            "Document " + d.id,
+			Domain:           "DAO_TAO",
+			ValidityTier:     "OFFICIAL",
+			Status:           "ACTIVE",
+			PublishDate:      d.publishDate,
+			ApplicableCohort: "ALL",
+			PriorityLevel:    d.priority,
+			FilePath:         d.id + ".md",
+		}); err != nil {
+			t.Fatalf("failed to seed %s: %v", d.id, err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE documents SET created_at = ?, updated_at = ? WHERE id = ?`, d.createdAt, d.updatedAt, d.id); err != nil {
+			t.Fatalf("failed to set timestamps for %s: %v", d.id, err)
+		}
+	}
+
+	cases := []struct {
+		sortBy string
+		want   string
+	}{
+		{sortBy: "", want: "doc_high_prio"},
+		{sortBy: "priority_desc", want: "doc_high_prio"},
+		{sortBy: "publish_date_desc", want: "doc_newest_pub"},
+		{sortBy: "created_at_desc", want: "doc_newest_created"},
+		{sortBy: "updated_at_desc", want: "doc_newest_updated"},
+	}
+
+	for _, tc := range cases {
+		res, total, err := repo.ListDocuments(ctx, &request.ListDocumentsDto{
+			SortBy: tc.sortBy,
+			PaginationDto: request.PaginationDto{
+				Page:  1,
+				Limit: 10,
+			},
+		})
+		if err != nil {
+			t.Fatalf("ListDocuments(sort_by=%q) failed: %v", tc.sortBy, err)
+		}
+		if total != len(docs) || len(res) != len(docs) {
+			t.Fatalf("ListDocuments(sort_by=%q) unexpected counts: total=%d len=%d", tc.sortBy, total, len(res))
+		}
+		if res[0].ID != tc.want {
+			t.Fatalf("ListDocuments(sort_by=%q): got first %s, want %s", tc.sortBy, res[0].ID, tc.want)
+		}
+	}
+}
+

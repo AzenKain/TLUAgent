@@ -33,19 +33,25 @@ type JobScheduleService interface {
 type jobScheduleService struct {
 	repo      repositories.JobScheduleRepository
 	jobs      *jobService
+	ctx       context.Context
+	cancel    context.CancelFunc
 	stop      chan struct{}
 	stopOnce  sync.Once
 	wake      chan struct{}
+	wg        sync.WaitGroup
 	started   bool
 	startedMu sync.Mutex
 }
 
 func NewJobScheduleService(repo repositories.JobScheduleRepository, jobs *jobService) *jobScheduleService {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &jobScheduleService{
-		repo: repo,
-		jobs: jobs,
-		stop: make(chan struct{}),
-		wake: make(chan struct{}, 1),
+		repo:   repo,
+		jobs:   jobs,
+		ctx:    ctx,
+		cancel: cancel,
+		stop:   make(chan struct{}),
+		wake:   make(chan struct{}, 1),
 	}
 }
 
@@ -228,12 +234,19 @@ func (s *jobScheduleService) Start() {
 		return
 	}
 	s.started = true
+	s.wg.Add(1)
 	s.startedMu.Unlock()
 	go s.loop()
 }
 
 func (s *jobScheduleService) Stop() {
-	s.stopOnce.Do(func() { close(s.stop) })
+	s.stopOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		close(s.stop)
+	})
+	s.wg.Wait()
 }
 
 func (s *jobScheduleService) signal() {
@@ -244,6 +257,7 @@ func (s *jobScheduleService) signal() {
 }
 
 func (s *jobScheduleService) loop() {
+	defer s.wg.Done()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -259,11 +273,14 @@ func (s *jobScheduleService) loop() {
 }
 
 func (s *jobScheduleService) runDue() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 	now := time.Now()
 	due, err := s.repo.ListDue(ctx, now)
 	if err != nil {
+		if s.ctx.Err() != nil {
+			return
+		}
 		log.Error().Err(err).Msg("failed to list due job schedules")
 		return
 	}

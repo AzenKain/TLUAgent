@@ -96,6 +96,7 @@ export interface DocumentListParams {
   status?: string;
   cohort?: string;
   search?: string;
+  sort_by?: string;
   page?: number;
   limit?: number;
 }

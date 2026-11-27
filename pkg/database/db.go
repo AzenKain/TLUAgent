@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -220,44 +222,141 @@ func sqliteDSN(dbPath string, cacheKB int, mmapBytes int64) string {
 	return dbPath + separator + values.Encode()
 }
 
-// CheckpointWALAndClose flushes every pending write into the database file, switches the
-// journal back to DELETE and removes the -wal/-shm sidecars so the data directory stays a
-// single portable file that survives a move between operating systems.
+func sqliteShutdownDSN(dbPath string) string {
+	values := url.Values{}
+	values.Add("_pragma", "busy_timeout=10000")
+	values.Add("_pragma", "mmap_size(0)")
+
+	separator := "?"
+	if strings.Contains(dbPath, "?") {
+		separator = "&"
+	}
+	return dbPath + separator + values.Encode()
+}
+
+func resolveMainDBPath(ctx context.Context, db *sql.DB) (string, bool) {
+	rows, err := db.QueryContext(ctx, `PRAGMA database_list`)
+	if err != nil {
+		return "", false
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var seq int
+		var name, file string
+		if err := rows.Scan(&seq, &name, &file); err != nil {
+			return "", false
+		}
+		if name == "main" {
+			return file, true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", false
+	}
+	return "", false
+}
+
+// CheckpointWALAndClose closes the pool, flushes WAL into the database file, switches to DELETE mode, and removes sidecars.
 func CheckpointWALAndClose(db *sql.DB) error {
 	if db == nil {
 		return nil
 	}
-	dbPath := SQLiteDBPath()
 	ctx := context.Background()
+	dbPath, ok := resolveMainDBPath(ctx, db)
+	if !ok {
+		dbPath = SQLiteDBPath()
+	}
 
 	db.SetMaxIdleConns(0)
-	if conn, err := db.Conn(ctx); err == nil {
-		if _, err := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-			log.Printf("Warning: WAL checkpoint failed: %v", err)
-		}
-		if _, err := conn.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
-			log.Printf("Warning: switching journal mode to DELETE failed: %v", err)
-		}
-		_ = conn.Close()
+	closeErr := db.Close()
+	if dbPath == "" {
+		return closeErr
 	}
-	if err := db.Close(); err != nil {
-		return err
+
+	maintDB, err := sql.Open("sqlite", sqliteShutdownDSN(dbPath))
+	if err != nil {
+		return errors.Join(closeErr, fmt.Errorf("open sqlite maintenance handle: %w", err))
 	}
-	return removeWALSidecars(dbPath)
+	maintDB.SetMaxOpenConns(1)
+	maintDB.SetMaxIdleConns(0)
+
+	conn, err := maintDB.Conn(ctx)
+	if err != nil {
+		_ = maintDB.Close()
+		return errors.Join(closeErr, fmt.Errorf("acquire sqlite maintenance connection: %w", err))
+	}
+
+	checkpointErr := checkpointWALTruncate(ctx, conn)
+	modeErr := switchJournalModeDelete(ctx, conn)
+	connCloseErr := conn.Close()
+	maintCloseErr := maintDB.Close()
+	sidecarErr := removeWALSidecars(dbPath)
+
+	return errors.Join(closeErr, checkpointErr, modeErr, connCloseErr, maintCloseErr, sidecarErr)
+}
+
+func checkpointWALTruncate(ctx context.Context, conn *sql.Conn) error {
+	var lastErr error
+	var busy, logFrames, checkpointed int
+	for attempt := 0; attempt < 25; attempt++ {
+		err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed)
+		if err == nil && busy == 0 && (logFrames <= 0 || checkpointed >= logFrames) {
+			return nil
+		}
+		lastErr = err
+		time.Sleep(100 * time.Millisecond)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("wal_checkpoint(TRUNCATE) failed: %w", lastErr)
+	}
+	return fmt.Errorf("wal_checkpoint(TRUNCATE) incomplete: busy=%d log=%d checkpointed=%d", busy, logFrames, checkpointed)
+}
+
+func switchJournalModeDelete(ctx context.Context, conn *sql.Conn) error {
+	var lastErr error
+	var mode string
+	for attempt := 0; attempt < 25; attempt++ {
+		err := conn.QueryRowContext(ctx, `PRAGMA journal_mode=DELETE`).Scan(&mode)
+		if err == nil && strings.EqualFold(mode, "delete") {
+			return nil
+		}
+		lastErr = err
+		time.Sleep(100 * time.Millisecond)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("switch journal_mode to DELETE failed: %w", lastErr)
+	}
+	return fmt.Errorf("journal_mode remained %q instead of delete", mode)
 }
 
 func removeWALSidecars(dbPath string) error {
 	walPath := dbPath + "-wal"
-	if info, err := os.Stat(walPath); err == nil {
-		if info.Size() > 0 {
-			return fmt.Errorf("write-ahead log still holds %d bytes after checkpoint: %s", info.Size(), walPath)
+	shmPath := dbPath + "-shm"
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		lastErr = nil
+		if info, err := os.Stat(walPath); err == nil {
+			if info.Size() > 0 {
+				return fmt.Errorf("write-ahead log still holds %d bytes after checkpoint: %s", info.Size(), walPath)
+			}
+			if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
+				lastErr = fmt.Errorf("remove write-ahead log: %w", err)
+			}
+		} else if !os.IsNotExist(err) {
+			lastErr = fmt.Errorf("stat write-ahead log: %w", err)
 		}
-		if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove write-ahead log: %w", err)
+
+		if lastErr == nil {
+			if err := os.Remove(shmPath); err != nil && !os.IsNotExist(err) {
+				lastErr = fmt.Errorf("remove shared-memory file: %w", err)
+			}
 		}
+
+		if lastErr == nil {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	if err := os.Remove(dbPath + "-shm"); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove shared-memory file: %w", err)
-	}
-	return nil
+	return lastErr
 }

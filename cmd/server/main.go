@@ -50,24 +50,41 @@ func main() {
 
 	server := NewServer(addr)
 
+	startErrCh := make(chan error, 1)
 	go func() {
-		if err := server.Start(); err != nil {
-			log.Fatal().Err(err).Msg("Server halted unexpectedly")
-		}
+		startErrCh <- server.Start()
 	}()
 
 	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-	<-quit
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(quit)
 
-	log.Info().Msg("Shutting down gracefully...")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var startErr error
+	select {
+	case sig := <-quit:
+		log.Info().Str("signal", sig.String()).Msg("Shutting down gracefully...")
+	case startErr = <-startErrCh:
+		if startErr != nil {
+			log.Error().Err(startErr).Msg("Server halted unexpectedly, flushing before exit...")
+		}
+	}
+
+	shutdownTimeout := time.Duration(config.GetIntConfigWithDefault("SHUTDOWN_TIMEOUT_SEC", 30)) * time.Second
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
 	if err := server.Shutdown(ctx); err != nil {
 		log.Error().Err(err).Msg("Server forced to shutdown")
 	} else {
 		log.Info().Msg("Server stopped successfully")
+	}
+
+	if startErr != nil {
+		_ = logWriter.Close()
+		os.Exit(1)
 	}
 }
 

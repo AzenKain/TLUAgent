@@ -68,7 +68,43 @@ WHERE (sqlc.narg('domain') IS NULL OR domain = sqlc.narg('domain'))
       title LIKE ('%' || sqlc.narg('search') || '%') OR 
       doc_code LIKE ('%' || sqlc.narg('search') || '%')
   ))
-ORDER BY priority_level DESC, publish_date DESC
+ORDER BY priority_level DESC, publish_date DESC, created_at DESC
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: SearchDocumentIDsByPublishDateDesc :many
+SELECT id FROM documents
+WHERE (sqlc.narg('domain') IS NULL OR domain = sqlc.narg('domain'))
+  AND (sqlc.narg('status') IS NULL OR status = sqlc.narg('status'))
+  AND (sqlc.narg('cohort') IS NULL OR applicable_cohort = 'ALL' OR (',' || REPLACE(applicable_cohort, ' ', '') || ',') LIKE ('%,' || sqlc.narg('cohort') || ',%'))
+  AND (sqlc.narg('search') IS NULL OR (
+      title LIKE ('%' || sqlc.narg('search') || '%') OR 
+      doc_code LIKE ('%' || sqlc.narg('search') || '%')
+  ))
+ORDER BY publish_date DESC, created_at DESC
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: SearchDocumentIDsByCreatedAtDesc :many
+SELECT id FROM documents
+WHERE (sqlc.narg('domain') IS NULL OR domain = sqlc.narg('domain'))
+  AND (sqlc.narg('status') IS NULL OR status = sqlc.narg('status'))
+  AND (sqlc.narg('cohort') IS NULL OR applicable_cohort = 'ALL' OR (',' || REPLACE(applicable_cohort, ' ', '') || ',') LIKE ('%,' || sqlc.narg('cohort') || ',%'))
+  AND (sqlc.narg('search') IS NULL OR (
+      title LIKE ('%' || sqlc.narg('search') || '%') OR 
+      doc_code LIKE ('%' || sqlc.narg('search') || '%')
+  ))
+ORDER BY created_at DESC, publish_date DESC
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: SearchDocumentIDsByUpdatedAtDesc :many
+SELECT id FROM documents
+WHERE (sqlc.narg('domain') IS NULL OR domain = sqlc.narg('domain'))
+  AND (sqlc.narg('status') IS NULL OR status = sqlc.narg('status'))
+  AND (sqlc.narg('cohort') IS NULL OR applicable_cohort = 'ALL' OR (',' || REPLACE(applicable_cohort, ' ', '') || ',') LIKE ('%,' || sqlc.narg('cohort') || ',%'))
+  AND (sqlc.narg('search') IS NULL OR (
+      title LIKE ('%' || sqlc.narg('search') || '%') OR 
+      doc_code LIKE ('%' || sqlc.narg('search') || '%')
+  ))
+ORDER BY updated_at DESC, created_at DESC
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: CountDocuments :one
@@ -124,7 +160,7 @@ SELECT c.id, c.document_id, c.rule_id, c.chunk_index, c.chunk_type, c.content, c
 FROM document_chunks c
 JOIN documents d ON c.document_id = d.id
 WHERE c.status = 'ACTIVE'
-  AND d.status = 'ACTIVE'
+  AND d.status IN ('ACTIVE', 'PARTIALLY_AMENDED')
   AND (d.char_count = 0 OR d.char_count >= sqlc.arg('min_char_count'))
   AND (sqlc.narg('cohort') IS NULL OR sqlc.narg('cohort') = '' OR c.applicable_cohort = 'ALL' OR (',' || REPLACE(c.applicable_cohort, ' ', '') || ',') LIKE ('%,' || sqlc.narg('cohort') || ',%'))
   AND (sqlc.narg('domain') IS NULL OR sqlc.narg('domain') = '' OR c.domain = sqlc.narg('domain'));
@@ -239,7 +275,7 @@ JOIN document_chunks c ON c.id = f.chunk_id
 JOIN documents d ON d.id = c.document_id
 WHERE f.content MATCH sqlc.arg('query')
   AND f.status = 'ACTIVE'
-  AND d.status = 'ACTIVE'
+  AND d.status IN ('ACTIVE', 'PARTIALLY_AMENDED')
   AND (d.char_count = 0 OR d.char_count >= sqlc.arg('min_char_count'))
   AND (sqlc.narg('domain') IS NULL OR sqlc.narg('domain') = '' OR f.domain = sqlc.narg('domain'))
   AND (sqlc.narg('cohort') IS NULL OR sqlc.narg('cohort') = '' OR f.applicable_cohort = 'ALL' OR (',' || REPLACE(f.applicable_cohort, ' ', '') || ',') LIKE ('%,' || sqlc.narg('cohort') || ',%'))

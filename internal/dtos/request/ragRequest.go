@@ -44,6 +44,7 @@ type ListDocumentsDto struct {
 	Status string `json:"status,omitempty" query:"status" validate:"omitempty,max=50"`
 	Cohort string `json:"cohort,omitempty" query:"cohort" validate:"omitempty,max=50"`
 	Search string `json:"search,omitempty" query:"search" validate:"omitempty,max=200"`
+	SortBy string `json:"sort_by,omitempty" query:"sort_by" validate:"omitempty,oneof=priority_desc publish_date_desc created_at_desc updated_at_desc"`
 }
 
 // ListAuditLogsDto encapsulates query parameters for supersession audit logs.

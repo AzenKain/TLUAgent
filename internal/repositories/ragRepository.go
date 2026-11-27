@@ -243,6 +243,17 @@ func (r *ragRepository) FindDocumentByIdentifier(ctx context.Context, identifier
 	return v.(*models.Document), nil
 }
 
+const maxSQLiteBatchSize = 400
+
+func buildBatchSingleflightKey(prefix string, ids []string) string {
+	h := sha256.New()
+	for _, id := range ids {
+		h.Write([]byte(id))
+		h.Write([]byte{0})
+	}
+	return fmt.Sprintf("%s:%x", prefix, h.Sum(nil))
+}
+
 func (r *ragRepository) GetDocumentsByIDs(ctx context.Context, ids []string) ([]*models.Document, error) {
 	if len(ids) == 0 {
 		return []*models.Document{}, nil
@@ -264,19 +275,25 @@ func (r *ragRepository) GetDocumentsByIDs(ctx context.Context, ids []string) ([]
 	}
 
 	if len(missingIDs) > 0 {
-		sfgKey := "rag_docs:get_by_ids:" + strings.Join(missingIDs, ",")
+		sfgKey := buildBatchSingleflightKey("rag_docs:get_by_ids", missingIDs)
 		v, err, _ := r.sfg.Do(sfgKey, func() (any, error) {
-			rows, err := r.q.GetDocumentsByIDs(ctx, missingIDs)
-			if err != nil {
-				return nil, err
-			}
-			fetched := make([]*models.Document, 0, len(rows))
-			for _, row := range rows {
-				docPtr := (&models.Document{}).FromSqlc(row)
-				if r.c != nil && !r.inTx {
-					_ = r.c.Set(ctx, cache.BuildKey("rag_doc", "id", docPtr.ID), docPtr, constants.NormalCacheDuration)
+			fetched := make([]*models.Document, 0, len(missingIDs))
+			for start := 0; start < len(missingIDs); start += maxSQLiteBatchSize {
+				end := start + maxSQLiteBatchSize
+				if end > len(missingIDs) {
+					end = len(missingIDs)
 				}
-				fetched = append(fetched, docPtr)
+				rows, err := r.q.GetDocumentsByIDs(ctx, missingIDs[start:end])
+				if err != nil {
+					return nil, err
+				}
+				for _, row := range rows {
+					docPtr := (&models.Document{}).FromSqlc(row)
+					if r.c != nil && !r.inTx {
+						_ = r.c.Set(ctx, cache.BuildKey("rag_doc", "id", docPtr.ID), docPtr, constants.NormalCacheDuration)
+					}
+					fetched = append(fetched, docPtr)
+				}
 			}
 			return fetched, nil
 		})
@@ -304,7 +321,7 @@ func (r *ragRepository) ListDocuments(ctx context.Context, dto *request.ListDocu
 	var statusArg any = nil
 	var cohortArg any = nil
 	var searchArg any = nil
-
+	sortBy := ""
 	if dto != nil {
 		limit = dto.GetLimit(20)
 		offset = dto.GetOffset(20)
@@ -319,6 +336,9 @@ func (r *ragRepository) ListDocuments(ctx context.Context, dto *request.ListDocu
 		}
 		if strings.TrimSpace(dto.Search) != "" {
 			searchArg = strings.TrimSpace(dto.Search)
+		}
+		if strings.TrimSpace(dto.SortBy) != "" {
+			sortBy = strings.TrimSpace(dto.SortBy)
 		}
 	}
 
@@ -349,21 +369,53 @@ func (r *ragRepository) ListDocuments(ctx context.Context, dto *request.ListDocu
 		total = v.(int64)
 	}
 
-	idsKey := cache.BuildKey("rag_docs_ids", "d", domainArg, "st", statusArg, "c", cohortArg, "s", searchArg, "l", limit, "o", offset)
+	idsKey := cache.BuildKey("rag_docs_ids", "d", domainArg, "st", statusArg, "c", cohortArg, "s", searchArg, "sb", sortBy, "l", limit, "o", offset)
 	var ids []string
 	if r.c != nil && !r.inTx {
 		_ = r.c.Get(ctx, idsKey, &ids)
 	}
 	if len(ids) == 0 && total > 0 {
 		v, err, _ := r.sfg.Do(idsKey, func() (any, error) {
-			foundIDs, err := r.q.SearchDocumentIDs(ctx, sqlc.SearchDocumentIDsParams{
-				Domain: domainArg,
-				Status: statusArg,
-				Cohort: cohortArg,
-				Search: searchArg,
-				Limit:  int64(limit),
-				Offset: int64(offset),
-			})
+			var foundIDs []string
+			var err error
+			switch sortBy {
+			case "publish_date_desc":
+				foundIDs, err = r.q.SearchDocumentIDsByPublishDateDesc(ctx, sqlc.SearchDocumentIDsByPublishDateDescParams{
+					Domain: domainArg,
+					Status: statusArg,
+					Cohort: cohortArg,
+					Search: searchArg,
+					Limit:  int64(limit),
+					Offset: int64(offset),
+				})
+			case "created_at_desc":
+				foundIDs, err = r.q.SearchDocumentIDsByCreatedAtDesc(ctx, sqlc.SearchDocumentIDsByCreatedAtDescParams{
+					Domain: domainArg,
+					Status: statusArg,
+					Cohort: cohortArg,
+					Search: searchArg,
+					Limit:  int64(limit),
+					Offset: int64(offset),
+				})
+			case "updated_at_desc":
+				foundIDs, err = r.q.SearchDocumentIDsByUpdatedAtDesc(ctx, sqlc.SearchDocumentIDsByUpdatedAtDescParams{
+					Domain: domainArg,
+					Status: statusArg,
+					Cohort: cohortArg,
+					Search: searchArg,
+					Limit:  int64(limit),
+					Offset: int64(offset),
+				})
+			default:
+				foundIDs, err = r.q.SearchDocumentIDs(ctx, sqlc.SearchDocumentIDsParams{
+					Domain: domainArg,
+					Status: statusArg,
+					Cohort: cohortArg,
+					Search: searchArg,
+					Limit:  int64(limit),
+					Offset: int64(offset),
+				})
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -550,19 +602,25 @@ func (r *ragRepository) GetChunksByIDs(ctx context.Context, ids []string) ([]*mo
 	}
 
 	if len(missingIDs) > 0 {
-		sfgKey := "rag_chunks:get_by_ids:" + strings.Join(missingIDs, ",")
+		sfgKey := buildBatchSingleflightKey("rag_chunks:get_by_ids", missingIDs)
 		v, err, _ := r.sfg.Do(sfgKey, func() (any, error) {
-			rows, err := r.q.GetChunksByIDs(ctx, missingIDs)
-			if err != nil {
-				return nil, err
-			}
-			fetched := make([]*models.DocumentChunk, 0, len(rows))
-			for _, row := range rows {
-				chunkPtr := (&models.DocumentChunk{}).FromSqlc(row)
-				if r.c != nil && !r.inTx {
-					_ = r.c.Set(ctx, cache.BuildKey("rag_chunk", "id", chunkPtr.ID), chunkPtr, constants.NormalCacheDuration)
+			fetched := make([]*models.DocumentChunk, 0, len(missingIDs))
+			for start := 0; start < len(missingIDs); start += maxSQLiteBatchSize {
+				end := start + maxSQLiteBatchSize
+				if end > len(missingIDs) {
+					end = len(missingIDs)
 				}
-				fetched = append(fetched, chunkPtr)
+				rows, err := r.q.GetChunksByIDs(ctx, missingIDs[start:end])
+				if err != nil {
+					return nil, err
+				}
+				for _, row := range rows {
+					chunkPtr := (&models.DocumentChunk{}).FromSqlc(row)
+					if r.c != nil && !r.inTx {
+						_ = r.c.Set(ctx, cache.BuildKey("rag_chunk", "id", chunkPtr.ID), chunkPtr, constants.NormalCacheDuration)
+					}
+					fetched = append(fetched, chunkPtr)
+				}
 			}
 			return fetched, nil
 		})

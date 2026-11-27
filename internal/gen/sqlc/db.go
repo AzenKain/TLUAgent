@@ -798,6 +798,15 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.searchDocumentIDsStmt, err = db.PrepareContext(ctx, searchDocumentIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query SearchDocumentIDs: %w", err)
 	}
+	if q.searchDocumentIDsByCreatedAtDescStmt, err = db.PrepareContext(ctx, searchDocumentIDsByCreatedAtDesc); err != nil {
+		return nil, fmt.Errorf("error preparing query SearchDocumentIDsByCreatedAtDesc: %w", err)
+	}
+	if q.searchDocumentIDsByPublishDateDescStmt, err = db.PrepareContext(ctx, searchDocumentIDsByPublishDateDesc); err != nil {
+		return nil, fmt.Errorf("error preparing query SearchDocumentIDsByPublishDateDesc: %w", err)
+	}
+	if q.searchDocumentIDsByUpdatedAtDescStmt, err = db.PrepareContext(ctx, searchDocumentIDsByUpdatedAtDesc); err != nil {
+		return nil, fmt.Errorf("error preparing query SearchDocumentIDsByUpdatedAtDesc: %w", err)
+	}
 	if q.searchUserIDsStmt, err = db.PrepareContext(ctx, searchUserIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query SearchUserIDs: %w", err)
 	}
@@ -2255,6 +2264,21 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing searchDocumentIDsStmt: %w", cerr)
 		}
 	}
+	if q.searchDocumentIDsByCreatedAtDescStmt != nil {
+		if cerr := q.searchDocumentIDsByCreatedAtDescStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing searchDocumentIDsByCreatedAtDescStmt: %w", cerr)
+		}
+	}
+	if q.searchDocumentIDsByPublishDateDescStmt != nil {
+		if cerr := q.searchDocumentIDsByPublishDateDescStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing searchDocumentIDsByPublishDateDescStmt: %w", cerr)
+		}
+	}
+	if q.searchDocumentIDsByUpdatedAtDescStmt != nil {
+		if cerr := q.searchDocumentIDsByUpdatedAtDescStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing searchDocumentIDsByUpdatedAtDescStmt: %w", cerr)
+		}
+	}
 	if q.searchUserIDsStmt != nil {
 		if cerr := q.searchUserIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing searchUserIDsStmt: %w", cerr)
@@ -2822,6 +2846,9 @@ type Queries struct {
 	searchActiveChunkIDsFTSStmt               *sql.Stmt
 	searchCurriculumCoursesStmt               *sql.Stmt
 	searchDocumentIDsStmt                     *sql.Stmt
+	searchDocumentIDsByCreatedAtDescStmt      *sql.Stmt
+	searchDocumentIDsByPublishDateDescStmt    *sql.Stmt
+	searchDocumentIDsByUpdatedAtDescStmt      *sql.Stmt
 	searchUserIDsStmt                         *sql.Stmt
 	setDefaultLLMModelStmt                    *sql.Stmt
 	setDefaultLLMProviderStmt                 *sql.Stmt
@@ -3140,6 +3167,9 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		searchActiveChunkIDsFTSStmt:               q.searchActiveChunkIDsFTSStmt,
 		searchCurriculumCoursesStmt:               q.searchCurriculumCoursesStmt,
 		searchDocumentIDsStmt:                     q.searchDocumentIDsStmt,
+		searchDocumentIDsByCreatedAtDescStmt:      q.searchDocumentIDsByCreatedAtDescStmt,
+		searchDocumentIDsByPublishDateDescStmt:    q.searchDocumentIDsByPublishDateDescStmt,
+		searchDocumentIDsByUpdatedAtDescStmt:      q.searchDocumentIDsByUpdatedAtDescStmt,
 		searchUserIDsStmt:                         q.searchUserIDsStmt,
 		setDefaultLLMModelStmt:                    q.setDefaultLLMModelStmt,
 		setDefaultLLMProviderStmt:                 q.setDefaultLLMProviderStmt,

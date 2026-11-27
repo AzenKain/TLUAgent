@@ -231,7 +231,7 @@ func scoreChunk(chunk *models.DocumentChunk, doc *models.Document, queryEmbeddin
 	if doc != nil {
 		switch doc.ValidityTier {
 		case constants.ValidityTierEmergency:
-			tierMult = 1.2
+			tierMult = 1.15
 		case constants.ValidityTierCorePermanent:
 			tierMult = 1.05
 		case constants.ValidityTierHistoricalArchive:
@@ -250,7 +250,13 @@ func scoreChunk(chunk *models.DocumentChunk, doc *models.Document, queryEmbeddin
 					diffDays = 0
 				}
 				decay := math.Exp(-diffDays / 365.0)
-				recencyScore = float32(math.Max(0.05, math.Min(1.0, decay)))
+				if doc.ValidityTier == constants.ValidityTierOfficial {
+					recencyScore = float32(math.Max(0.70, math.Min(1.0, decay)))
+				} else {
+					recencyScore = float32(math.Max(0.05, math.Min(1.0, decay)))
+				}
+			} else if doc.ValidityTier == constants.ValidityTierOfficial {
+				recencyScore = 0.75
 			} else {
 				recencyScore = 0.5
 			}
@@ -260,9 +266,9 @@ func scoreChunk(chunk *models.DocumentChunk, doc *models.Document, queryEmbeddin
 	prioScore := float32(chunk.PriorityLevel) / 100.0
 	var finalScore float32
 	if len(queryEmbedding) > 0 && len(chunk.Embedding) > 0 && vecSim > 0.01 {
-		finalScore = ((0.50 * vecSim) + (0.30 * bm25Score) + (0.10 * recencyScore) + (0.10 * prioScore)) * tierMult
+		finalScore = ((0.62 * vecSim) + (0.26 * bm25Score) + (0.06 * recencyScore) + (0.06 * prioScore)) * tierMult
 	} else {
-		finalScore = ((0.75 * bm25Score) + (0.15 * recencyScore) + (0.10 * prioScore)) * tierMult
+		finalScore = ((0.80 * bm25Score) + (0.10 * recencyScore) + (0.10 * prioScore)) * tierMult
 	}
 
 	minThreshold := float32(0.20)
@@ -484,12 +490,12 @@ func (s *ragService) executeSearch(ctx context.Context, params models.RAGSearchP
 		}
 
 		if shouldRerank {
-			poolSize := min(params.TopK*2, 8)
+			poolSize := min(max(params.TopK*3, 15), 20)
 			if poolSize > len(validResults) {
 				poolSize = len(validResults)
 			}
 
-			candidatePool := validResults[:poolSize]
+			candidatePool := selectDiverseRAGItems(validResults, poolSize, 2)
 			var candidateTexts []string
 			for _, item := range candidatePool {
 				text := item.DocTitle + "\n" + item.Content
@@ -500,30 +506,54 @@ func (s *ragService) executeSearch(ctx context.Context, params models.RAGSearchP
 				candidateTexts = append(candidateTexts, text)
 			}
 
-			rerankCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			rerankResults, err := s.llmManager.ExecuteRerank(rerankCtx, params.Query, candidateTexts, &params.TopK)
+			rerankTopN := len(candidatePool)
+			rerankCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			rerankResults, err := s.llmManager.ExecuteRerank(rerankCtx, params.Query, candidateTexts, &rerankTopN)
 			cancel()
 			if err == nil && len(rerankResults) > 0 {
 				var reorderedResults []*models.RAGSearchResultItem
 				for _, r := range rerankResults {
 					if r.Index >= 0 && r.Index < len(candidatePool) {
 						item := candidatePool[r.Index]
-						item.FinalScore = float32(r.RelevanceScore)
+						item.FinalScore = float32(0.70*r.RelevanceScore) + (0.30 * item.FinalScore)
 						reorderedResults = append(reorderedResults, item)
 					}
 				}
 				if len(reorderedResults) > 0 {
+					sort.Slice(reorderedResults, func(i, j int) bool {
+						return reorderedResults[i].FinalScore > reorderedResults[j].FinalScore
+					})
 					validResults = reorderedResults
 				}
 			}
 		}
 	}
 
-	if len(validResults) > params.TopK {
-		validResults = validResults[:params.TopK]
-	}
+	return selectDiverseRAGItems(validResults, params.TopK, 2), nil
+}
 
-	return validResults, nil
+func selectDiverseRAGItems(items []*models.RAGSearchResultItem, maxTotal int, maxPerDoc int) []*models.RAGSearchResultItem {
+	if len(items) <= maxTotal {
+		return items
+	}
+	selected := make([]*models.RAGSearchResultItem, 0, maxTotal)
+	skipped := make([]*models.RAGSearchResultItem, 0, len(items))
+	docCounts := make(map[string]int)
+	for _, item := range items {
+		if len(selected) < maxTotal && docCounts[item.DocumentID] < maxPerDoc {
+			selected = append(selected, item)
+			docCounts[item.DocumentID]++
+		} else {
+			skipped = append(skipped, item)
+		}
+	}
+	for _, item := range skipped {
+		if len(selected) >= maxTotal {
+			break
+		}
+		selected = append(selected, item)
+	}
+	return selected
 }
 
 func buildDocumentGraphEntities(doc *models.Document) (*models.KGNode, []*models.KGNode, []*models.KGEdge) {
@@ -638,13 +668,15 @@ func (s *ragService) RepairDocumentGraph(ctx context.Context, limit int) (*model
 			continue
 		}
 		seen[edgeID] = true
+		nodesReady := true
 		for _, docID := range []string{pair.ActiveDocID, pair.SupersededDocID} {
 			if _, err := s.ragRepo.GetKGNodeByID(ctx, constants.PrefixDocNode+docID); err == nil {
 				continue
 			}
 			doc, err := s.ragRepo.GetDocumentByID(ctx, docID)
 			if err != nil || doc == nil {
-				continue
+				nodesReady = false
+				break
 			}
 			if _, err := s.ragRepo.UpsertKGNode(ctx, &models.KGNode{
 				ID:       constants.PrefixDocNode + doc.ID,
@@ -652,9 +684,14 @@ func (s *ragService) RepairDocumentGraph(ctx context.Context, limit int) (*model
 				Name:     doc.Title,
 				Code:     doc.DocCode,
 				Status:   constants.DocStatusActive,
-			}); err == nil {
-				result.NodesCreated++
+			}); err != nil {
+				nodesReady = false
+				break
 			}
+			result.NodesCreated++
+		}
+		if !nodesReady {
+			continue
 		}
 		edge := &models.KGEdge{
 			ID:           edgeID,

@@ -1371,7 +1371,7 @@ SELECT c.id, c.document_id, c.rule_id, c.chunk_index, c.chunk_type, c.content, c
 FROM document_chunks c
 JOIN documents d ON c.document_id = d.id
 WHERE c.status = 'ACTIVE'
-  AND d.status = 'ACTIVE'
+  AND d.status IN ('ACTIVE', 'PARTIALLY_AMENDED')
   AND (d.char_count = 0 OR d.char_count >= ?1)
   AND (?2 IS NULL OR ?2 = '' OR c.applicable_cohort = 'ALL' OR (',' || REPLACE(c.applicable_cohort, ' ', '') || ',') LIKE ('%,' || ?2 || ',%'))
   AND (?3 IS NULL OR ?3 = '' OR c.domain = ?3)
@@ -1517,7 +1517,7 @@ JOIN document_chunks c ON c.id = f.chunk_id
 JOIN documents d ON d.id = c.document_id
 WHERE f.content MATCH ?1
   AND f.status = 'ACTIVE'
-  AND d.status = 'ACTIVE'
+  AND d.status IN ('ACTIVE', 'PARTIALLY_AMENDED')
   AND (d.char_count = 0 OR d.char_count >= ?2)
   AND (?3 IS NULL OR ?3 = '' OR f.domain = ?3)
   AND (?4 IS NULL OR ?4 = '' OR f.applicable_cohort = 'ALL' OR (',' || REPLACE(f.applicable_cohort, ' ', '') || ',') LIKE ('%,' || ?4 || ',%'))
@@ -1571,7 +1571,7 @@ WHERE (?1 IS NULL OR domain = ?1)
       title LIKE ('%' || ?4 || '%') OR 
       doc_code LIKE ('%' || ?4 || '%')
   ))
-ORDER BY priority_level DESC, publish_date DESC
+ORDER BY priority_level DESC, publish_date DESC, created_at DESC
 LIMIT ?6 OFFSET ?5
 `
 
@@ -1586,6 +1586,162 @@ type SearchDocumentIDsParams struct {
 
 func (q *Queries) SearchDocumentIDs(ctx context.Context, arg SearchDocumentIDsParams) ([]string, error) {
 	rows, err := q.query(ctx, q.searchDocumentIDsStmt, searchDocumentIDs,
+		arg.Domain,
+		arg.Status,
+		arg.Cohort,
+		arg.Search,
+		arg.Offset,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchDocumentIDsByCreatedAtDesc = `-- name: SearchDocumentIDsByCreatedAtDesc :many
+SELECT id FROM documents
+WHERE (?1 IS NULL OR domain = ?1)
+  AND (?2 IS NULL OR status = ?2)
+  AND (?3 IS NULL OR applicable_cohort = 'ALL' OR (',' || REPLACE(applicable_cohort, ' ', '') || ',') LIKE ('%,' || ?3 || ',%'))
+  AND (?4 IS NULL OR (
+      title LIKE ('%' || ?4 || '%') OR 
+      doc_code LIKE ('%' || ?4 || '%')
+  ))
+ORDER BY created_at DESC, publish_date DESC
+LIMIT ?6 OFFSET ?5
+`
+
+type SearchDocumentIDsByCreatedAtDescParams struct {
+	Domain interface{} `json:"domain"`
+	Status interface{} `json:"status"`
+	Cohort interface{} `json:"cohort"`
+	Search interface{} `json:"search"`
+	Offset int64       `json:"offset"`
+	Limit  int64       `json:"limit"`
+}
+
+func (q *Queries) SearchDocumentIDsByCreatedAtDesc(ctx context.Context, arg SearchDocumentIDsByCreatedAtDescParams) ([]string, error) {
+	rows, err := q.query(ctx, q.searchDocumentIDsByCreatedAtDescStmt, searchDocumentIDsByCreatedAtDesc,
+		arg.Domain,
+		arg.Status,
+		arg.Cohort,
+		arg.Search,
+		arg.Offset,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchDocumentIDsByPublishDateDesc = `-- name: SearchDocumentIDsByPublishDateDesc :many
+SELECT id FROM documents
+WHERE (?1 IS NULL OR domain = ?1)
+  AND (?2 IS NULL OR status = ?2)
+  AND (?3 IS NULL OR applicable_cohort = 'ALL' OR (',' || REPLACE(applicable_cohort, ' ', '') || ',') LIKE ('%,' || ?3 || ',%'))
+  AND (?4 IS NULL OR (
+      title LIKE ('%' || ?4 || '%') OR 
+      doc_code LIKE ('%' || ?4 || '%')
+  ))
+ORDER BY publish_date DESC, created_at DESC
+LIMIT ?6 OFFSET ?5
+`
+
+type SearchDocumentIDsByPublishDateDescParams struct {
+	Domain interface{} `json:"domain"`
+	Status interface{} `json:"status"`
+	Cohort interface{} `json:"cohort"`
+	Search interface{} `json:"search"`
+	Offset int64       `json:"offset"`
+	Limit  int64       `json:"limit"`
+}
+
+func (q *Queries) SearchDocumentIDsByPublishDateDesc(ctx context.Context, arg SearchDocumentIDsByPublishDateDescParams) ([]string, error) {
+	rows, err := q.query(ctx, q.searchDocumentIDsByPublishDateDescStmt, searchDocumentIDsByPublishDateDesc,
+		arg.Domain,
+		arg.Status,
+		arg.Cohort,
+		arg.Search,
+		arg.Offset,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchDocumentIDsByUpdatedAtDesc = `-- name: SearchDocumentIDsByUpdatedAtDesc :many
+SELECT id FROM documents
+WHERE (?1 IS NULL OR domain = ?1)
+  AND (?2 IS NULL OR status = ?2)
+  AND (?3 IS NULL OR applicable_cohort = 'ALL' OR (',' || REPLACE(applicable_cohort, ' ', '') || ',') LIKE ('%,' || ?3 || ',%'))
+  AND (?4 IS NULL OR (
+      title LIKE ('%' || ?4 || '%') OR 
+      doc_code LIKE ('%' || ?4 || '%')
+  ))
+ORDER BY updated_at DESC, created_at DESC
+LIMIT ?6 OFFSET ?5
+`
+
+type SearchDocumentIDsByUpdatedAtDescParams struct {
+	Domain interface{} `json:"domain"`
+	Status interface{} `json:"status"`
+	Cohort interface{} `json:"cohort"`
+	Search interface{} `json:"search"`
+	Offset int64       `json:"offset"`
+	Limit  int64       `json:"limit"`
+}
+
+func (q *Queries) SearchDocumentIDsByUpdatedAtDesc(ctx context.Context, arg SearchDocumentIDsByUpdatedAtDescParams) ([]string, error) {
+	rows, err := q.query(ctx, q.searchDocumentIDsByUpdatedAtDescStmt, searchDocumentIDsByUpdatedAtDesc,
 		arg.Domain,
 		arg.Status,
 		arg.Cohort,

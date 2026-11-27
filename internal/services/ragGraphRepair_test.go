@@ -146,3 +146,32 @@ func TestRepairDocumentGraph_RebuildsPartialAmendmentFromAuditLog(t *testing.T) 
 		t.Fatalf("expected PARTIALLY_AMENDS relation, got %s", relation)
 	}
 }
+
+func TestRepairDocumentGraph_SkipsNonDocumentAuditEntries(t *testing.T) {
+	db, ragRepo, ragSvc := setupGraphRepairDB(t)
+	defer db.Close()
+	ctx := context.Background()
+
+	seedRepairDoc(t, ragRepo, "DOC_OLD", "SUPERSEDED", "DOC_NEW")
+	seedRepairDoc(t, ragRepo, "DOC_NEW", "ACTIVE", "")
+
+	if err := ragRepo.RecordSupersessionLog(ctx, "SYSTEM_EXPIRY", "inq_63968541-test", "TEACHER_QA_EXPIRED", "Expired by new regulation"); err != nil {
+		t.Fatalf("failed to seed inquiry expiry log: %v", err)
+	}
+
+	res, err := ragSvc.RepairDocumentGraph(ctx, 100)
+	if err != nil {
+		t.Fatalf("repair failed on non-document audit entry: %v", err)
+	}
+	if res.EdgesCreated != 5 {
+		t.Fatalf("expected 5 valid edges created, got %+v", res)
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM kg_edges WHERE id = 'edge_repair_SYSTEM_EXPIRY_inq_63968541-test'`).Scan(&count); err != nil {
+		t.Fatalf("failed to query kg_edges: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected non-document edge not to be created, got %d", count)
+	}
+}

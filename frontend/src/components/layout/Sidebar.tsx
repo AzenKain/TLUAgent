@@ -187,23 +187,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         <div
           className={`flex h-16 shrink-0 items-center border-b border-slate-200 dark:border-slate-800 ${
-            isCollapsed ? 'justify-center px-2' : 'justify-between px-4 sm:px-5'
+            isCollapsed ? 'justify-center px-2' : 'justify-between gap-1 px-3.5'
           }`}
         >
           {!isCollapsed ? (
             <>
-              <Link to="/" className="flex items-center gap-3 min-w-0 group">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-slate-200 shadow-xs transition group-hover:scale-105">
+              <Link to="/" className="flex items-center gap-2.5 min-w-0 group">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-slate-200 shadow-xs transition group-hover:scale-105">
                   <img src="/logo.png" alt="TLU Logo" className="h-full w-full object-contain" />
                 </div>
                 <div className="min-w-0">
                   <h1
                     id="admin-sidebar-heading"
-                    className="flex items-center gap-1.5 text-base font-bold tracking-tight text-slate-900 dark:text-slate-100"
+                    className="flex items-center gap-1 whitespace-nowrap text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100"
                   >
                     <span className="text-tlu-navy dark:text-blue-400 font-extrabold">TLU</span>
                     <span className="text-tlu-red font-extrabold">Agent</span>
-                    <span className="rounded-md border border-tlu-navy/20 bg-tlu-navy/5 px-1.5 py-0.5 text-[10px] font-semibold text-tlu-navy dark:border-blue-800 dark:bg-blue-950/80 dark:text-blue-300">
+                    <span className="shrink-0 whitespace-nowrap leading-none rounded-md border border-tlu-navy/20 bg-tlu-navy/5 px-1.5 py-0.5 text-[10px] font-semibold text-tlu-navy dark:border-blue-800 dark:bg-blue-950/80 dark:text-blue-300">
                       {t('common.admin_badge')}
                     </span>
                   </h1>
@@ -216,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onToggleCollapse}
                 title={t('common.collapse_sidebar')}
-                className="hidden lg:flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
+                className="hidden lg:flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
